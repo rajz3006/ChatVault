@@ -12,6 +12,7 @@ dependencies = [
     "anthropic",
     "requests",
     "pyyaml",
+    "python-multipart",
 ]
 
 [project.optional-dependencies]

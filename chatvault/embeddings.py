@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 import chromadb
+from chromadb.api.client import SharedSystemClient
 from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
 
 from chatvault.db import Database
@@ -80,9 +82,30 @@ class EmbeddingEngine:
         self.chroma_dir = Path(chroma_dir)
         self.chroma_dir.mkdir(parents=True, exist_ok=True)
 
+        # Loading the embedding model is the expensive part (can take seconds
+        # to over a minute under memory pressure) — keep it alive across
+        # data refreshes instead of reloading it every time the store changes.
         self._ef = SentenceTransformerEmbeddingFunction(model_name=MODEL_NAME)
-        self._client = chromadb.PersistentClient(path=str(self.chroma_dir))
+        self._chroma_sig: float = -1.0
+        self._refresh_lock = threading.Lock()
+        self._open_collections()
 
+    # ------------------------------------------------------------------
+    # Freshness handling
+    # ------------------------------------------------------------------
+
+    def _open_collections(self) -> None:
+        """(Re)open the ChromaDB client and collection handles.
+
+        ChromaDB caches its underlying System (segment manager + HNSW index)
+        per storage path in a process-wide registry, so merely constructing a
+        new `PersistentClient` for the same path returns handles backed by
+        the SAME cached index — it does NOT pick up vectors written by a
+        different process. `clear_system_cache()` drops that registry so the
+        next client actually reopens the on-disk index from scratch.
+        """
+        SharedSystemClient.clear_system_cache()
+        self._client = chromadb.PersistentClient(path=str(self.chroma_dir))
         self.conv_collection = self._client.get_or_create_collection(
             name="conversation_topics",
             embedding_function=self._ef,
@@ -93,6 +116,31 @@ class EmbeddingEngine:
             embedding_function=self._ef,
             metadata={"hnsw:space": "cosine"},
         )
+        self._chroma_sig = self._current_signature()
+
+    def _current_signature(self) -> float:
+        """Return a cheap freshness marker for the on-disk ChromaDB store."""
+        sqlite_file = self.chroma_dir / "chroma.sqlite3"
+        try:
+            return sqlite_file.stat().st_mtime
+        except FileNotFoundError:
+            return 0.0
+
+    def _ensure_fresh(self) -> None:
+        """Reopen the ChromaDB client if another process wrote to the store.
+
+        A long-lived PersistentClient can hold a stale in-memory HNSW index
+        after a separate process (e.g. a CLI ingest/embed run) appends
+        vectors on disk, so results silently stop including new data until
+        the client is reopened. Checking the store's mtime is cheap enough
+        to do on every read/write without needing a server restart.
+        """
+        if self._current_signature() == self._chroma_sig:
+            return
+        with self._refresh_lock:
+            # Re-check inside the lock: another thread may have already refreshed.
+            if self._current_signature() != self._chroma_sig:
+                self._open_collections()
 
     # ------------------------------------------------------------------
     # Public API
@@ -107,20 +155,12 @@ class EmbeddingEngine:
         Returns:
             Dict with counts of newly embedded items per collection.
         """
+        self._ensure_fresh()
         if force:
             print("[embeddings] Force mode — deleting existing collections...")
             self._client.delete_collection("conversation_topics")
             self._client.delete_collection("message_chunks")
-            self.conv_collection = self._client.get_or_create_collection(
-                name="conversation_topics",
-                embedding_function=self._ef,
-                metadata={"hnsw:space": "cosine"},
-            )
-            self.msg_collection = self._client.get_or_create_collection(
-                name="message_chunks",
-                embedding_function=self._ef,
-                metadata={"hnsw:space": "cosine"},
-            )
+            self._open_collections()
 
         conv_count = self.embed_conversations(progress_callback=progress_callback)
         msg_count = self.embed_messages(progress_callback=progress_callback)
@@ -135,6 +175,7 @@ class EmbeddingEngine:
         Returns:
             Number of newly embedded conversations.
         """
+        self._ensure_fresh()
         conversations = self.db.get_all_conversations()
         existing_ids = set(self.conv_collection.get()["ids"]) if self.conv_collection.count() > 0 else set()
 
@@ -190,6 +231,7 @@ class EmbeddingEngine:
         Returns:
             Number of newly embedded message chunks.
         """
+        self._ensure_fresh()
         # Fetch all non-empty messages with conversation info
         rows = self.db.conn.execute("""
             SELECT m.uuid, m.conversation_uuid, m.sender, m.text, m.created_at,
@@ -253,6 +295,7 @@ class EmbeddingEngine:
         Returns:
             Raw ChromaDB query result dict with ids, documents, metadatas, distances.
         """
+        self._ensure_fresh()
         col = self.conv_collection if collection == "conversation_topics" else self.msg_collection
         kwargs: dict[str, Any] = {
             "query_texts": [query_text],
@@ -268,6 +311,7 @@ class EmbeddingEngine:
         Returns:
             Dict mapping collection name to document count.
         """
+        self._ensure_fresh()
         return {
             "conversation_topics": self.conv_collection.count(),
             "message_chunks": self.msg_collection.count(),

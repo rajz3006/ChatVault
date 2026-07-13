@@ -40,11 +40,22 @@ class ClaudeConnector(BaseConnector):
             conversations = json.load(f)
 
         # --- Projects (load for cross-referencing) ---
+        # Older exports bundle all projects into a single projects.json array.
+        # Newer exports (Claude data export, 2026+) split each project into its
+        # own file under a projects/ directory instead.
         projects_map: dict[str, dict] = {}
+        projects: list[dict] = []
         proj_file = data_dir / "projects.json"
+        proj_dir = data_dir / "projects"
         if proj_file.exists():
             with open(proj_file, "r", encoding="utf-8") as f:
                 projects = json.load(f)
+        elif proj_dir.is_dir():
+            for proj_path in sorted(proj_dir.glob("*.json")):
+                with open(proj_path, "r", encoding="utf-8") as f:
+                    projects.append(json.load(f))
+
+        if projects:
             extras["projects"] = len(projects)
             for proj in projects:
                 projects_map[proj.get("uuid", "")] = {

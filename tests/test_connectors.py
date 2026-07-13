@@ -74,6 +74,24 @@ class TestClaudeConnectorIngest:
         senders = {m["sender"] for m in messages}
         assert senders == {"human", "assistant"}
 
+    def test_ingest_projects_directory_format(self, db: Database, tmp_path: Path) -> None:
+        """Newer Claude exports split projects.json into a projects/ dir of per-project files."""
+        convs = [{
+            "uuid": "conv-x",
+            "name": "test",
+            "chat_messages": [
+                {"uuid": "m1", "sender": "human", "content": [{"type": "text", "text": "hi"}]},
+            ],
+        }]
+        (tmp_path / "conversations.json").write_text(json.dumps(convs))
+        proj_dir = tmp_path / "projects"
+        proj_dir.mkdir()
+        (proj_dir / "proj-001.json").write_text(
+            json.dumps({"uuid": "proj-001", "name": "Personal Finance", "description": "Finance research project"})
+        )
+        result = ClaudeConnector().ingest(tmp_path, db)
+        assert result.extras.get("projects") == 1
+
     def test_ingest_no_conversations_file(self, db: Database, tmp_path: Path) -> None:
         """Ingest should raise when conversations.json is missing."""
         with pytest.raises(FileNotFoundError):

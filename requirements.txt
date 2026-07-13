@@ -6,3 +6,4 @@ sentence-transformers>=2.2
 anthropic>=0.40
 requests>=2.31
 pyyaml>=6.0
+python-multipart>=0.0.6

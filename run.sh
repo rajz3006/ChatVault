@@ -58,8 +58,8 @@ source .venv/bin/activate
 # Install Python dependencies (skip if already done)
 if [ ! -f ".venv/.deps_installed" ] || [ requirements.txt -nt ".venv/.deps_installed" ]; then
     echo "[2/5] Installing Python dependencies..."
-    pip install -r requirements.txt --quiet
-    pip install -e . --quiet
+    pip install -r requirements.txt 
+    pip install -e . 
     touch .venv/.deps_installed
     echo "       Done."
 else
@@ -133,4 +133,8 @@ fi
 echo "[5/5] Launching ChatVault..."
 echo "       Open http://localhost:8000 in your browser."
 echo ""
+# Disable telemetry and set offline mode to prevent network timeouts
+export CHROMA_TELEMETRY=False
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 python -m uvicorn chatvault.api:app --host localhost --port 8000
