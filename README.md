@@ -8,6 +8,8 @@
 [![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com)
 [![React](https://img.shields.io/badge/frontend-React%2018-61DAFB.svg)](https://react.dev)
 
+> **Note:** ChatVault is an independent open-source project and is not affiliated with, endorsed by, or connected to Chat Vault by Podzim LLC (chatvault.app).
+
 ---
 
 ## Features
